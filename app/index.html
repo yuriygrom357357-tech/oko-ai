@@ -76,6 +76,7 @@
           <button class="rb" id="btnPause" title="Пауза"><svg viewBox="0 0 24 24"><path id="icoPause" d="M8 5v14M16 5v14"/></svg></button>
           <button class="rb rec" id="btnRec" title="Запис"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></svg></button>
           <button class="rb" id="btnShot" title="Знімок"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+          <button class="rb" id="btnCrop" title="Ділянка"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M2 6h14a2 2 0 0 1 2 2v14"/></svg></button>
           <span class="ctl-info" id="ctlInfo"></span>
           <button class="rb stop" id="btnStop" title="Стоп"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
         </div>
@@ -111,6 +112,34 @@
           <span class="lbl" data-i18n="sensAir">Дрони</span>
           <input type="range" id="sensAir" min="5" max="50" value="15" step="5">
           <span class="val" id="sensAirVal">15%</span>
+        </div>
+      </div>
+
+      <div class="card snd" id="sndCard">
+        <div class="card-h"><span id="sndH">Звуковий сигнал</span><div class="card-a"><button class="mini q" id="sndTest" title="Перевірити звук">▶</button><button class="mini q" id="sndMoreBtn" title="Налаштування">⚙</button><button class="mini q" id="sndHelpBtn" title="?">?</button></div></div>
+        <div class="snd-help" id="sndHelp" hidden></div>
+        <div class="row">
+          <label class="switch"><input type="checkbox" id="sndOn"><i></i><span id="sndOnT">Сигнал, коли з’являється ціль</span></label>
+        </div>
+        <div class="toggles snd-cls">
+          <button class="tg sc inf" data-cls="INF" id="scInf">ПІХОТА</button>
+          <button class="tg sc veh" data-cls="VEH" id="scVeh">ТЕХНІКА</button>
+          <button class="tg sc air" data-cls="AIR" id="scAir">ДРОНИ</button>
+        </div>
+        <div id="sndMore" hidden>
+        <div class="row">
+          <span class="lbl" id="sndVolL">Гучність</span>
+          <input type="range" id="sndVol" min="10" max="100" value="80" step="5">
+          <span class="val" id="sndVolV">80%</span>
+        </div>
+        <div class="row">
+          <span class="lbl" id="sndHoldL">Ціль тримається</span>
+          <input type="range" id="sndHold" min="0" max="5" value="1" step="1">
+          <span class="val" id="sndHoldV">1 с</span>
+        </div>
+        <div class="row">
+          <label class="switch"><input type="checkbox" id="sndRep"><i></i><span id="sndRepT">Нагадувати кожні 10 с, поки ціль у кадрі</span></label>
+        </div>
         </div>
       </div>
 

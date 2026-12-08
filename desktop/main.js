@@ -15,12 +15,15 @@ const WEB = path.join(__dirname, 'web');
 const TEST = process.env.OKO_TEST === '1';
 if (TEST) app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required'); // звуковий сигнал без попереднього кліку
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'oko', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
 let main = null, tray = null;
-const targets = new Map(); // id → { id, n, win, displayId, alert }
-let nextN = 1;
+const targets = new Map(); // id → { id, n, kind:'zone'|'win', win, displayId | sourceId, name, crop, alert }
+const alive = t => (t.kind === 'win' ? !t.dead : !t.win.isDestroyed());
+function dropT(t) { if (t.kind === 'win') { t.dead = true; targets.delete(t.id); sendTargets(); updBadge(); } else t.win.close(); }
+const freeN = kind => { const used = new Set([...targets.values()].filter(t => t.kind === kind && alive(t)).map(t => t.n)); let n = 1; while (used.has(n)) n++; return n; };
 const T = (uk, en) => (lang === 'en' ? en : uk);
 let lang = 'uk';
 
@@ -44,7 +47,7 @@ function createMain() {
 const MAXZ = 10, BORDER = 3, TAB = 24;
 let strip = null, overlays = [];
 function createStrip() {
-  const d = screen.getPrimaryDisplay().workArea, W = 330, H = 58;
+  const d = screen.getPrimaryDisplay().workArea, W = 430, H = 58;
   strip = new BrowserWindow({
     width: W, height: H, x: d.x + d.width - W - 12, y: d.y + d.height - H - 12,
     frame: false, transparent: true, resizable: false, alwaysOnTop: true, skipTaskbar: true, hasShadow: false, show: false,
@@ -59,7 +62,7 @@ function createStrip() {
 }
 function sendStrip() {
   if (!strip || strip.isDestroyed()) return;
-  strip.webContents.send('zones', [...targets.values()].filter(t => !t.win.isDestroyed()).map(t => ({ id: t.id, n: t.n, alert: t.alert || 0, inf: t.st ? t.st.inf : 0, air: t.st ? t.st.air : 0 })), MAXZ);
+  strip.webContents.send('zones', [...targets.values()].filter(alive).map(t => ({ id: t.id, n: t.n, kind: t.kind, name: t.name || '', alert: t.alert || 0, inf: t.st ? t.st.inf : 0, air: t.st ? t.st.air : 0 })), MAXZ);
 }
 // виділення: напівпрозорий шар на кожному моніторі; тягнете прямокутник — відпустили — зона готова
 function startSelect() {
@@ -74,7 +77,7 @@ function startSelect() {
     w.setAlwaysOnTop(true, 'screen-saver');
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     w.setContentProtection(true);
-    w.loadFile(path.join(__dirname, 'select.html'), { query: { lang, n: String(nextN), ox: String(d.bounds.x), oy: String(d.bounds.y) } });
+    w.loadFile(path.join(__dirname, 'select.html'), { query: { lang, n: String(freeN('zone')), ox: String(d.bounds.x), oy: String(d.bounds.y) } });
     w.once('ready-to-show', () => { w.show(); w.focus(); });
     overlays.push(w);
   }
@@ -86,7 +89,7 @@ function cancelSelect() {
 }
 function createTarget(region) {
   const r = { x: Math.round(region.x), y: Math.round(region.y), width: Math.max(80, Math.round(region.width)), height: Math.max(60, Math.round(region.height)) };
-  const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), n = nextN++;
+  const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), n = freeN('zone');
   const win = new BrowserWindow({
     x: r.x - BORDER, y: r.y - TAB, width: r.width + 2 * BORDER, height: r.height + TAB + BORDER,
     frame: false, transparent: true, resizable: false, alwaysOnTop: true, skipTaskbar: true, hasShadow: false, focusable: true, show: false,
@@ -99,7 +102,7 @@ function createTarget(region) {
   win.loadFile(path.join(__dirname, 'frame.html'), { query: { id, n: String(n), lang } });
   win.once('ready-to-show', () => win.showInactive());
   const d = screen.getDisplayMatching(r);
-  const t = { id, n, win, displayId: d.id };
+  const t = { id, n, kind: 'zone', win, displayId: d.id };
   targets.set(id, t);
   const upd = () => { if (!win.isDestroyed()) { t.displayId = screen.getDisplayMatching(win.getBounds()).id; sendTargets(); } };
   win.on('moved', upd); win.on('resized', upd); win.on('move', () => { clearTimeout(win._u); win._u = setTimeout(upd, 150); });
@@ -107,10 +110,28 @@ function createTarget(region) {
   sendTargets();
   return t;
 }
+// зона-вікно: ШІ дивиться конкретне вікно програми (видно, навіть коли воно під іншими вікнами)
+function createWinTarget(o) {
+  if (targets.size >= MAXZ) { new Notification({ title: 'ОКО-ШІ', body: T(`Максимум ${MAXZ} зон`, `Maximum ${MAXZ} zones`) }).show(); return null; }
+  const id = 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), n = freeN('win');
+  const c = o.crop && o.crop.w > 0.02 && o.crop.h > 0.02 ? { x: +o.crop.x, y: +o.crop.y, w: +o.crop.w, h: +o.crop.h } : null;
+  const t = { id, n, kind: 'win', win: null, sourceId: String(o.sourceId), name: String(o.name || '').slice(0, 80), crop: c };
+  targets.set(id, t); sendTargets(); return t;
+}
+// вікно-джерело закрили → прибрати зону (перевірка раз на 3 с)
+setInterval(async () => {
+  const ws = [...targets.values()].filter(t => t.kind === 'win' && !t.dead); if (!ws.length) return;
+  let ids; try { ids = new Set((await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } })).map(x => x.id)); } catch (e) { return; }
+  for (const t of ws) if (!ids.has(t.sourceId)) {
+    dropT(t);
+    if (Notification.isSupported()) new Notification({ title: T('ОКО-ШІ', 'OKO-AI'), body: T(`Вікно ${t.n} («${t.name}») закрите — зону прибрано`, `Window ${t.n} (“${t.name}”) closed — zone removed`) }).show();
+  }
+}, 3000);
 function targetList() {
-  return [...targets.values()].filter(t => !t.win.isDestroyed()).map(t => {
+  return [...targets.values()].filter(alive).map(t => {
+    if (t.kind === 'win') return { id: t.id, n: t.n, kind: 'win', sourceId: t.sourceId, name: t.name, crop: t.crop };
     const b = t.win.getContentBounds(), d = screen.getAllDisplays().find(x => x.id === t.displayId) || screen.getDisplayMatching(b);
-    return { id: t.id, n: t.n, displayId: d.id, display: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height, scale: d.scaleFactor },
+    return { id: t.id, n: t.n, kind: 'zone', displayId: d.id, display: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height, scale: d.scaleFactor },
       rect: { x: b.x + BORDER, y: b.y + TAB, width: b.width - 2 * BORDER, height: b.height - TAB - BORDER } };
   });
 }
@@ -123,15 +144,16 @@ function addAim() { startSelect(); }
 // ------------------------------------------------------------ тривоги
 const lastNote = new Map();
 function onStatus(id, st) {
-  const t = targets.get(id); if (!t || t.win.isDestroyed()) return;
-  t.win.webContents.send('status', st);
+  const t = targets.get(id); if (!t || !alive(t)) return;
+  if (t.kind !== 'win') t.win.webContents.send('status', st);
   t.alert = st.inf + st.air; t.st = st;
   updBadge(); sendStrip();
   if (st.fresh && (st.fresh.inf || st.fresh.air) && Notification.isSupported()) {
     const k = Date.now(); if (k - (lastNote.get(id) || 0) > 12000) {
       lastNote.set(id, k);
       const parts = []; if (st.inf) parts.push(T(`піхота: ${st.inf}`, `infantry: ${st.inf}`)); if (st.air) parts.push(T(`дрони: ${st.air}`, `drones: ${st.air}`));
-      const nt = new Notification({ title: T(`ОКО-ШІ · Екран ${t.n}`, `OKO-AI · Screen ${t.n}`), body: parts.join(', '), silent: false });
+      const zn = t.kind === 'win' ? T(`Вікно ${t.n}`, `Window ${t.n}`) : T(`Екран ${t.n}`, `Screen ${t.n}`);
+      const nt = new Notification({ title: `${T('ОКО-ШІ', 'OKO-AI')} · ${zn}`, body: parts.join(', '), silent: true }); // звук подає сама програма
       nt.on('click', () => showMain(id)); nt.show();
     }
   }
@@ -154,8 +176,9 @@ function trayMenu() {
   return Menu.buildFromTemplate([
     { label: T('Відкрити ОКО-ШІ', 'Open OKO-AI'), click: () => showMain() },
     { label: T('Виділити зону', 'Select zone'), accelerator: 'CmdOrCtrl+Shift+A', click: () => startSelect() },
+    { label: T('Вікно програми…', 'App window…'), click: () => pickWin() },
     { label: T('Смужка зон у кутку', 'Zone strip'), type: 'checkbox', checked: !!(strip && strip.isVisible()), click: () => { if (strip && strip.isVisible()) strip.hide(); else if (strip) strip.showInactive(); else createStrip(); updTray(); } },
-    { label: T(`Прибрати всі зони (${targets.size})`, `Remove all zones (${targets.size})`), enabled: targets.size > 0, click: () => [...targets.values()].forEach(t => t.win.close()) },
+    { label: T(`Прибрати всі зони (${targets.size})`, `Remove all zones (${targets.size})`), enabled: targets.size > 0, click: () => [...targets.values()].forEach(dropT) },
     { type: 'separator' },
     { label: T('Вийти', 'Quit'), click: () => { app.isQuitting = true; app.quit(); } },
   ]);
@@ -164,7 +187,8 @@ function updTray() {
   if (tray) tray.setContextMenu(trayMenu());
   if (process.platform === 'darwin' && app.dock) app.dock.setMenu(Menu.buildFromTemplate([
     { label: T('Виділити зону', 'Select zone'), click: () => startSelect() },
-    { label: T('Прибрати всі зони', 'Remove all zones'), enabled: targets.size > 0, click: () => [...targets.values()].forEach(t => t.win.close()) },
+    { label: T('Вікно програми…', 'App window…'), click: () => pickWin() },
+    { label: T('Прибрати всі зони', 'Remove all zones'), enabled: targets.size > 0, click: () => [...targets.values()].forEach(dropT) },
   ]));
 }
 function createTray() {
@@ -181,7 +205,15 @@ ipcMain.handle('add-aim', () => { if (main && !main.isDestroyed()) main.minimize
 ipcMain.on('select-zone', () => { if (main && !main.isDestroyed() && !main.isMinimized()) main.minimize(); setTimeout(() => startSelect(), 250); });
 ipcMain.on('select-done', (e, r) => { cancelSelect(); if (r && r.width > 30 && r.height > 30) createTarget(r); });
 ipcMain.on('select-cancel', () => cancelSelect());
-ipcMain.on('strip-remove', (e, id) => { const t = targets.get(id); if (t) t.win.close(); });
+ipcMain.on('strip-remove', (e, id) => { const t = targets.get(id); if (t) dropT(t); });
+ipcMain.on('strip-window', () => pickWin());
+function pickWin() { showMain(); setTimeout(() => main && !main.isDestroyed() && main.webContents.send('pick-window'), 250); }
+ipcMain.handle('add-window-target', (e, o) => { const t = createWinTarget(o || {}); return t && t.id; });
+ipcMain.handle('window-sources', async () => {
+  const own = new Set(BrowserWindow.getAllWindows().map(w => { try { return w.getMediaSourceId(); } catch (e) { return ''; } }));
+  const s = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 400, height: 250 }, fetchWindowIcons: true });
+  return s.filter(x => !own.has(x.id) && x.name && !/^(ОКО-ШІ|OKO-AI)$/.test(x.name)).map(x => ({ id: x.id, name: x.name, thumb: x.thumbnail.toDataURL(), icon: x.appIcon && !x.appIcon.isEmpty() ? x.appIcon.resize({ width: 32 }).toDataURL() : '' }));
+});
 ipcMain.on('strip-focus', (e, id) => showMain(id));
 ipcMain.on('strip-size', (e, w) => { if (!strip || strip.isDestroyed()) return; const b = strip.getBounds(), nw = Math.max(200, Math.min(1400, Math.round(w))); strip.setBounds({ x: b.x + b.width - nw, y: b.y, width: nw, height: b.height }); });
 ipcMain.on('open-main', () => showMain());
@@ -229,7 +261,7 @@ ipcMain.handle('screen-allow', async () => {
 });
 ipcMain.handle('open-camera-settings', () => shell.openExternal(process.platform === 'darwin' ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera' : 'ms-settings:privacy-webcam'));
 ipcMain.handle('relaunch', () => { app.relaunch(); app.isQuitting = true; app.exit(0); });
-ipcMain.handle('remove-target', (e, id) => { const t = targets.get(id); if (t) t.win.close(); });
+ipcMain.handle('remove-target', (e, id) => { const t = targets.get(id); if (t) dropT(t); });
 ipcMain.handle('save', async (e, name, buf) => {
   const dir = path.join(app.getPath('downloads'), 'OKO-AI');
   fs.mkdirSync(dir, { recursive: true });
@@ -239,7 +271,7 @@ ipcMain.handle('save', async (e, name, buf) => {
 });
 ipcMain.handle('reveal', (e, p) => shell.showItemInFolder(p));
 ipcMain.on('status', (e, id, st) => onStatus(id, st));
-ipcMain.on('lang', (e, l) => { lang = l === 'en' ? 'en' : 'uk'; updTray(); if (strip && !strip.isDestroyed()) strip.webContents.send('lang', lang); overlays.forEach(w => !w.isDestroyed() && w.webContents.send('lang', lang)); for (const t of targets.values()) if (!t.win.isDestroyed()) t.win.webContents.send('lang', lang); });
+ipcMain.on('lang', (e, l) => { lang = l === 'en' ? 'en' : 'uk'; updTray(); if (strip && !strip.isDestroyed()) strip.webContents.send('lang', lang); overlays.forEach(w => !w.isDestroyed() && w.webContents.send('lang', lang)); for (const t of targets.values()) if (t.kind !== 'win' && !t.win.isDestroyed()) t.win.webContents.send('lang', lang); });
 // вікна рамки: керування мишею (кліки крізь рамку, крім заголовка й кута)
 ipcMain.on('frame-mouse', (e, solid) => { const w = BrowserWindow.fromWebContents(e.sender); if (w && process.platform !== 'linux') w.setIgnoreMouseEvents(!solid, { forward: true }); });
 ipcMain.on('frame-resize', (e, dw, dh, start) => {
@@ -253,6 +285,7 @@ ipcMain.on('frame-close', e => { const w = BrowserWindow.fromWebContents(e.sende
 ipcMain.on('frame-focus', (e, id) => showMain(id));
 // для автотесту
 ipcMain.handle('test-create-target', (e, r) => createTarget(r).id);
+ipcMain.handle('test-pick-window', () => pickWin());
 ipcMain.handle('test-overlays', () => overlays.filter(w => !w.isDestroyed()).length);
 ipcMain.handle('test-windows', () => BrowserWindow.getAllWindows().map(w => ({ id: w.id, title: w.getTitle(), bounds: w.getContentBounds(), url: w.webContents.getURL() })));
 

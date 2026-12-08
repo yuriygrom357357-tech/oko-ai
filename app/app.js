@@ -284,7 +284,7 @@ function trackStep(dets, maxMiss) {
     tu.add(ti); du.add(di);
   }
   tracks.forEach((k, ti) => { if (!tu.has(ti)) { k.miss++; k.vel = k.vel.map(v => v * 0.9); } });
-  dets.forEach((d, di) => { if (!du.has(di)) tracks.push({ id: nextId++, cls: d.cls, box: d.box.slice(), conf: d.conf, vel: [0, 0], hits: 1, miss: 0, trail: [], logged: false, mot: !!d.mot }); });
+  dets.forEach((d, di) => { if (!du.has(di)) tracks.push({ id: nextId++, cls: d.cls, box: d.box.slice(), conf: d.conf, vel: [0, 0], hits: 1, miss: 0, trail: [], logged: false, mot: !!d.mot, t0: performance.now() }); });
   tracks = tracks.filter(k => k.miss <= maxMiss);
 }
 const shownConf = k => Math.max(0, Math.min(0.99, (k.conf + Math.min(0.15, 0.02 * (k.hits - 1))) * Math.pow(0.85, k.miss)));
@@ -496,7 +496,10 @@ async function startSource(kind, payload, label) {
     if (kind === 'file' || kind === 'demo') {
       video.srcObject = null; video.src = payload; video.loop = false;
     } else if (kind === 'screen') {
-      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+      // вкладка браузера пропонується першою: її аналіз іде, навіть коли ви працюєте в інших вкладках
+      const opt = { video: { frameRate: 30 }, audio: false };
+      if (!window.okoDesktop) Object.assign(opt, { video: { frameRate: 30, displaySurface: 'browser' }, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', preferCurrentTab: false });
+      stream = await navigator.mediaDevices.getDisplayMedia(opt);
       stream.getVideoTracks()[0].addEventListener('ended', () => stopSource());
       video.removeAttribute('src'); video.srcObject = stream;
     } else if (kind === 'cam') {
@@ -509,8 +512,7 @@ async function startSource(kind, payload, label) {
     }
     await new Promise((res, rej) => { if (video.readyState >= 1) res(); else { video.onloadedmetadata = res; video.onerror = rej; } });
     await modelP;
-    let [W, H] = frameSize(); const sc = Math.min(1, SRC_W_MAX / W);
-    canvas.width = Math.round(W * sc); canvas.height = Math.round(H * sc);
+    crop = null; fitCanvas(); updCrop();
     await video.play();
     show('start', false); show('loading', false); show('controls', true);
     running = true; paused = false; tracks = []; prevGray = null; nextId = 1; aFps = 0;
@@ -524,6 +526,7 @@ async function startSource(kind, payload, label) {
 }
 function stopSource(silent) {
   running = false; paused = false;
+  if (typeof cropMode === 'function') { cropMode(false); crop = null; }
   if (recorder && recorder.state !== 'inactive') recorder.stop();
   if (stream) { stream.getTracks().forEach(x => x.stop()); stream = null; }
   if (typeof DT !== 'undefined') { DT.streams.forEach(v => v.stream.getTracks().forEach(x => x.stop())); DT.streams.clear(); show('tbar', false); }
@@ -543,7 +546,7 @@ function render() {
   if (!running) return;
   if (srcKind === 'targets') { renderTargets(); requestAnimationFrame(render); return; }
   if (!paused || srcKind === 'file' || srcKind === 'demo') {
-    if (video.readyState >= 2) ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    if (video.readyState >= 2) ctx.drawImage(video, ...srcRect(), 0, 0, canvas.width, canvas.height);
   }
   drawOverlay();
   requestAnimationFrame(render);
@@ -551,14 +554,14 @@ function render() {
 const grab = document.createElement('canvas'); const gctx = grab.getContext('2d', { willReadFrequently: true });
 async function analyse() {
   while (running) {
-    if (paused || video.readyState < 2) { await new Promise(r => setTimeout(r, 100)); continue; }
+    if (paused || video.readyState < 2) { await nap(100); continue; }
     const t0 = performance.now();
     const W = canvas.width, H = canvas.height;
-    grab.width = W; grab.height = H; gctx.drawImage(video, 0, 0, W, H);
+    grab.width = W; grab.height = H; gctx.drawImage(video, ...srcRect(), 0, 0, W, H);
     const thr = Math.max(0.08, (60 - S.sens) / 100);           // чутливість 25% → поріг 0.35; 60% → 0.08; 10% → 0.5
     let dets;
     if (window.OKO_DIAG_ON && (++window.OKO_DIAG_N % 10 === 1)) { const d = gctx.getImageData(0, 0, W, H).data; let m = 0; for (let j = 0; j < d.length; j += 400) m += d[j]; window.OKO_DIAG = { bright: Math.round(m / (d.length / 400)), vw: video.videoWidth, rs: video.readyState, t: video.currentTime.toFixed(1) }; }
-    try { dets = await detect(grab, W, H, thr, S.small); if (window.OKO_DIAG) window.OKO_DIAG.raw = dets.length; } catch (e) { console.error(e); setStatus('err', t('stErr')); await new Promise(r => setTimeout(r, 500)); continue; }
+    try { dets = await detect(grab, W, H, thr, S.small); if (window.OKO_DIAG) window.OKO_DIAG.raw = dets.length; } catch (e) { console.error(e); setStatus('err', t('stErr')); await nap(500); continue; }
     if (!running) break;
     const mots = motion(grab, W, H);
     dets = fuse(dets, mots, W, H);
@@ -566,9 +569,10 @@ async function analyse() {
     aFps = aFps ? 0.8 * aFps + 0.2 / Math.max(dt, 0.001) : 1 / Math.max(dt, 0.001);
     trackStep(dets, Math.max(4, Math.round(aFps * 1.5)));
     for (const k of tracks) if (confirmed(k) && !k.logged && k.miss === 0) { k.logged = true; if (S.show[k.cls] && k.cls !== 'MOV') addLog(k); }
+    alarmStep(tracks, srcLabel);
     updCounts();
     $('ctlInfo').textContent = `${aFps.toFixed(1)} ${t('fps')}${recorder && recorder.state === 'recording' ? ' · ● REC' : ''}`;
-    await new Promise(r => setTimeout(r, 0));
+    await nap(0);
   }
 }
 function updCounts() {
@@ -579,6 +583,140 @@ function updCounts() {
   $('stage').classList.toggle('alert', running && (n.INF > 0 || n.AIR > 0));
   $('tInf').classList.toggle('alert', n.INF > 0); $('tAir').classList.toggle('alert', n.AIR > 0); $('tVeh').classList.toggle('alert', n.VEH > 0);
 }
+
+// ------------------------------------------------------------ таймер, що не «засинає» у фоновій вкладці
+// Браузер пригальмовує setTimeout у прихованій вкладці (до 1 разу на хвилину). Таймер у Worker — ні.
+const nap = (() => {
+  let w = null, seq = 0; const wait = new Map();
+  try {
+    w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>setTimeout(()=>postMessage(e.data[0]),e.data[1])'], { type: 'text/javascript' })));
+    w.onmessage = e => { const f = wait.get(e.data); if (f) { wait.delete(e.data); f(); } };
+  } catch (e) { w = null; }
+  return ms => new Promise(r => { if (!w) { setTimeout(r, ms); return; } const id = ++seq; wait.set(id, r); w.postMessage([id, ms]); });
+})();
+
+// ------------------------------------------------------------ ЗВУКОВИЙ СИГНАЛ про ціль
+// Для екіпажів, що чатують ціль: не треба весь час дивитися в монітор — програма подасть звук.
+// Звучить і тоді, коли вікно згорнуте або відкрита інша вкладка.
+const SND_DEF = { on: true, INF: true, VEH: true, AIR: true, vol: 80, hold: 1, rep: true };
+S.snd = Object.assign({}, SND_DEF, S.snd || {});
+const SNDX = {
+  uk: { h: 'Звуковий сигнал', on: 'Сигнал, коли з’являється ціль', vol: 'Гучність', hold: 'Ціль тримається', rep: 'Нагадувати кожні 10 с, поки ціль у кадрі', test: 'Перевірити звук', more: 'Гучність, затримка, повтор', sec: 'с',
+    help: 'Для чергування: не треба весь час дивитися в монітор. Коли ШІ бачить нову ціль — лунає сигнал, у кожного типу свій: <b style="color:#ff6a5e">піхота</b> — два різкі високі, <b style="color:#ffd955">техніка</b> — два низькі, <b style="color:#5cf58d">дрон</b> — сигнал, що наростає.<br>Кнопками нижче оберіть, на що подавати сигнал. ▶ — прослухати звуки. ⚙ — гучність, затримка й повтор. «Ціль тримається» — сигнал лише якщо ціль видно стільки секунд: менше хибних тривог від птахів і шуму (рекомендовано 1–2 с).<br>Звук працює й тоді, коли вікно згорнуте чи відкрито іншу вкладку. Перевірте, що звук на ноутбуці не вимкнено, і натисніть ▶.',
+    unlock: 'Натисніть будь-де, щоб увімкнути звук сигналу', title: n => `🔴 ${n} — ОКО-ШІ` },
+  en: { h: 'Sound alert', on: 'Alert when a target appears', vol: 'Volume', hold: 'Target holds', rep: 'Remind every 10 s while target is in view', test: 'Test sound', more: 'Volume, delay, repeat', sec: 's',
+    help: 'For watch duty: no need to stare at the monitor. When the AI sees a new target, an alert sounds — each type has its own: <b style="color:#ff6a5e">infantry</b> — two sharp high beeps, <b style="color:#ffd955">vehicle</b> — two low beeps, <b style="color:#5cf58d">drone</b> — a rising tone.<br>Use the buttons below to choose what triggers it. ▶ — listen to the sounds. ⚙ — volume, delay and repeat. “Target holds” — alert only if the target stays visible that long: fewer false alarms from birds and noise (1–2 s recommended).<br>Works even when the window is minimised or another tab is open. Make sure the laptop is not muted and press ▶.',
+    unlock: 'Click anywhere to enable the alert sound', title: n => `🔴 ${n} — OKO-AI` },
+};
+const sx = k => (SNDX[S.lang] || SNDX.uk)[k];
+let actx = null;
+function audio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  return actx;
+}
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => audio(), { capture: true, passive: true }));
+// тони: [частота від, частота до, початок с, тривалість с]
+const TONES = {
+  INF: [[1250, 1250, 0, 0.13], [1650, 1650, 0.17, 0.13], [1250, 1250, 0.38, 0.13], [1650, 1650, 0.55, 0.13]],
+  VEH: [[520, 520, 0, 0.2], [520, 520, 0.3, 0.2]],
+  AIR: [[650, 1500, 0, 0.32], [650, 1500, 0.42, 0.32]],
+};
+function beep(cls, force) {
+  if (!force && !S.snd.on) return false;
+  const a = audio(); if (!a) return false;
+  if (a.state !== 'running') { toast(sx('unlock')); return false; }
+  const g0 = a.createGain(); g0.gain.value = Math.pow(S.snd.vol / 100, 1.6) * 0.9; g0.connect(a.destination);
+  const now = a.currentTime + 0.02;
+  for (const [f1, f2, st, d] of TONES[cls] || TONES.INF) {
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = cls === 'VEH' ? 'triangle' : 'square';
+    o.frequency.setValueAtTime(f1, now + st); o.frequency.linearRampToValueAtTime(f2, now + st + d);
+    g.gain.setValueAtTime(0, now + st); g.gain.linearRampToValueAtTime(cls === 'VEH' ? 1 : 0.55, now + st + 0.012);
+    g.gain.setValueAtTime(cls === 'VEH' ? 1 : 0.55, now + st + d - 0.03); g.gain.linearRampToValueAtTime(0, now + st + d);
+    o.connect(g); g.connect(g0); o.start(now + st); o.stop(now + st + d + 0.02);
+  }
+  return true;
+}
+const sndLast = { INF: 0, VEH: 0, AIR: 0 };
+let titleBase = document.title, titleT = 0;
+// викликається після кожного кроку аналізу; list — треки (одного джерела чи зони), name — назва джерела
+function alarmStep(list, name) {
+  if (!S.snd.on || !list) return;
+  const now = performance.now(), hold = (S.snd.hold || 0) * 1000, alive = { INF: 0, VEH: 0, AIR: 0 };
+  let fire = null;
+  for (const k of list) {
+    if (!(k.cls in alive) || !S.snd[k.cls] || !S.show[k.cls] || k.miss !== 0 || !confirmed(k)) continue;
+    if (now - (k.t0 || now) < hold) continue;
+    alive[k.cls]++;
+    if (!k.beeped) { k.beeped = now; if (!fire || ['INF', 'AIR', 'VEH'].indexOf(k.cls) < ['INF', 'AIR', 'VEH'].indexOf(fire)) fire = k.cls; }
+  }
+  if (!fire && S.snd.rep) for (const c of ['INF', 'AIR', 'VEH']) if (alive[c] && now - sndLast[c] > 10000) { fire = c; break; }
+  if (fire && now - sndLast[fire] > 2500) {
+    sndLast[fire] = now; beep(fire);
+    if (document.hidden) { document.title = sx('title')(`${t(LBL[fire])}${name ? ' · ' + name : ''}`); titleT = now; }
+  }
+  if (titleT && (!document.hidden || now - titleT > 15000)) { document.title = titleBase; titleT = 0; }
+}
+function sndUI() {
+  const c = $('sndCard'); if (!c) return;
+  $('sndH').textContent = sx('h'); $('sndOnT').textContent = sx('on'); $('sndVolL').textContent = sx('vol'); $('sndHoldL').textContent = sx('hold');
+  $('sndRepT').textContent = sx('rep'); $('sndTest').title = sx('test'); $('sndMoreBtn').title = sx('more'); $('sndHelp').innerHTML = sx('help');
+  $('sndOn').checked = !!S.snd.on; $('sndRep').checked = !!S.snd.rep; $('sndVol').value = S.snd.vol; $('sndVolV').textContent = S.snd.vol + '%';
+  $('sndHold').value = S.snd.hold; $('sndHoldV').textContent = S.snd.hold + ' ' + sx('sec');
+  c.querySelectorAll('.sc').forEach(b => { b.classList.toggle('on', !!S.snd[b.dataset.cls]); b.textContent = t(b.dataset.cls === 'INF' ? 'inf' : b.dataset.cls === 'VEH' ? 'veh' : 'air'); });
+  c.classList.toggle('off', !S.snd.on);
+}
+if ($('sndCard')) {
+  $('sndOn').onchange = e => { S.snd.on = e.target.checked; save(); sndUI(); if (S.snd.on) beep('INF', true); };
+  $('sndRep').onchange = e => { S.snd.rep = e.target.checked; save(); };
+  $('sndVol').oninput = e => { S.snd.vol = +e.target.value; $('sndVolV').textContent = S.snd.vol + '%'; save(); };
+  $('sndVol').onchange = () => beep('VEH', true);
+  $('sndHold').oninput = e => { S.snd.hold = +e.target.value; $('sndHoldV').textContent = S.snd.hold + ' ' + sx('sec'); save(); };
+  $('sndCard').querySelectorAll('.sc').forEach(b => b.onclick = () => { const c = b.dataset.cls; S.snd[c] = !S.snd[c]; save(); sndUI(); if (S.snd[c]) beep(c, true); });
+  let ti = 0; $('sndTest').onclick = () => { const cs = ['INF', 'VEH', 'AIR']; const c = cs[ti++ % 3]; if (beep(c, true)) toast(`${sx('test')}: ${t(c === 'INF' ? 'inf' : c === 'VEH' ? 'veh' : 'air')}`); };
+  $('sndHelpBtn').onclick = () => { const h = $('sndHelp'); h.hidden = !h.hidden; };
+  $('sndMoreBtn').onclick = () => { const h = $('sndMore'); h.hidden = !h.hidden; $('sndMoreBtn').classList.toggle('on', !h.hidden); };
+}
+
+// ------------------------------------------------------------ ДІЛЯНКА: аналізувати лише частину кадру (вкладка, вікно, екран, файл, камера)
+let crop = null; // частки кадру {x,y,w,h} або null
+function srcRect() {
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!crop) return [0, 0, W, H];
+  return [crop.x * W, crop.y * H, Math.max(2, crop.w * W), Math.max(2, crop.h * H)];
+}
+function fitCanvas() {
+  const [, , sw, sh] = srcRect(); if (!sw || !sh) return;
+  const sc = Math.min(1, SRC_W_MAX / sw); canvas.width = Math.round(sw * sc); canvas.height = Math.round(sh * sc);
+}
+const CRX = {
+  uk: { btn: 'Ділянка: аналізувати лише частину кадру', draw: 'Обведіть мишею ділянку з відео — аналіз піде лише в ній. Esc — скасувати', set: 'Аналіз лише у виділеній ділянці. Ще раз «Ділянка» — весь кадр', full: 'Аналіз усього кадру' },
+  en: { btn: 'Area: analyse only part of the frame', draw: 'Draw around the video area — only it will be analysed. Esc — cancel', set: 'Analysing the selected area only. Press “Area” again for the full frame', full: 'Analysing the full frame' },
+};
+const crx = k => (CRX[S.lang] || CRX.uk)[k];
+function cropMode(on) {
+  let L = $('cropLayer');
+  if (!on) { if (L) L.remove(); removeEventListener('keydown', cropKey, true); return; }
+  crop = null; fitCanvas(); tracks = []; prevGray = null;
+  L = document.createElement('div'); L.id = 'cropLayer'; L.className = 'crop-layer';
+  L.innerHTML = `<div class="crop-hint">${crx('draw')}</div><div class="crop-box" hidden></div>`;
+  $('stage').appendChild(L); addEventListener('keydown', cropKey, true);
+  const box = L.querySelector('.crop-box'); let p0 = null;
+  const disp = () => { const r = canvas.getBoundingClientRect(), k = Math.min(r.width / canvas.width, r.height / canvas.height), w = canvas.width * k, h = canvas.height * k; return { l: r.left + (r.width - w) / 2, t: r.top + (r.height - h) / 2, w, h }; };
+  L.onpointerdown = e => { p0 = [e.clientX, e.clientY]; L.setPointerCapture(e.pointerId); box.hidden = false; L.onpointermove(e); };
+  L.onpointermove = e => { if (!p0) return; const lr = L.getBoundingClientRect(); box.style.left = (Math.min(p0[0], e.clientX) - lr.left) + 'px'; box.style.top = (Math.min(p0[1], e.clientY) - lr.top) + 'px'; box.style.width = Math.abs(e.clientX - p0[0]) + 'px'; box.style.height = Math.abs(e.clientY - p0[1]) + 'px'; };
+  L.onpointerup = e => {
+    if (!p0) return; const d = disp(), cl = v => Math.max(0, Math.min(1, v));
+    const x1 = cl((Math.min(p0[0], e.clientX) - d.l) / d.w), y1 = cl((Math.min(p0[1], e.clientY) - d.t) / d.h), x2 = cl((Math.max(p0[0], e.clientX) - d.l) / d.w), y2 = cl((Math.max(p0[1], e.clientY) - d.t) / d.h);
+    p0 = null; cropMode(false);
+    if (x2 - x1 > 0.05 && y2 - y1 > 0.05) { crop = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }; toast(crx('set')); } else toast(crx('full'));
+    fitCanvas(); tracks = []; prevGray = null; updCrop();
+  };
+}
+function cropKey(e) { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); cropMode(false); updCrop(); } }
+function updCrop() { const b = $('btnCrop'); if (b) { b.classList.toggle('on', !!crop); b.title = crx('btn'); b.hidden = srcKind === 'targets'; } }
+if ($('btnCrop')) $('btnCrop').onclick = () => { if ($('cropLayer')) { cropMode(false); updCrop(); return; } if (crop) { crop = null; fitCanvas(); tracks = []; prevGray = null; updCrop(); toast(crx('full')); return; } cropMode(true); };
 
 // ------------------------------------------------------------ запис / знімок / CSV
 let recorder = null, chunks = [];
@@ -641,6 +779,7 @@ function applyLang() {
   if (window.OKO_STATS) OKO_STATS.applyLang();
   if (window.okoDesktop) { okoDesktop.setLang(S.lang); if (typeof dtLang === 'function') dtLang(); }
   if (typeof renderHelp === 'function' && $('help') && !$('help').hidden) renderHelp();
+  sndUI(); updCrop();
 }
 function applyToggles() {
   document.querySelectorAll('.tg').forEach(b => b.classList.toggle('on', !!S.show[b.dataset.cls]));
@@ -693,7 +832,9 @@ const HELP = {
     'Оберіть джерело: <b>Відеозапис</b> (файл з дрона), <b>Екран</b> (вікно пульта), <b>Камера</b> (HDMI-грабер). Щоб спробувати — <b>Демо</b>.',
     'ШІ обводить цілі рамками з типом і <b>впевненістю у %</b>. Пунктир — ціль сховалась, показано, де вона може бути.',
     'Є <b>піхота або дрон</b> — край кадру й лічильник світяться червоним.',
-    'Під відео: <b>пауза</b> (Пробіл), <b>запис</b> (R), <b>знімок</b> (S), <b>стоп</b> (Esc).',
+    'Під відео: <b>пауза</b> (Пробіл), <b>запис</b> (R), <b>знімок</b> (S), <b>ділянка</b> — обведіть мишею лише відео з дрона (без меню пульта) і ШІ аналізуватиме тільки її, <b>стоп</b> (Esc).',
+    '<b>Звуковий сигнал</b> (праворуч): коли з’являється ціль, лунає звук — у піхоти, техніки й дронів різний. Можна не дивитися весь час у монітор. Оберіть, на що сигналити, гучність, і «Ціль тримається 1–2 с», щоб було менше хибних тривог. Звук іде, навіть коли вікно згорнуте або відкрита інша вкладка.',
+    '<b>Паралельна робота на ноутбуці.</b> У браузері: «Екран» → вкладка <b>«Вкладка Chrome»</b> → оберіть вкладку з відео — аналіз іде, поки ви працюєте в інших вкладках. У програмі для Mac/Windows: <b>«Вікно програми»</b> — ШІ дивиться обране вікно, навіть коли воно під іншими (тільки не згортайте його).',
     'Праворуч: які цілі показувати, <b>«Дрібна піхота»</b> для зйомки з висоти і дві <b>чутливості</b>: окремо для піхоти/техніки та для <b>дронів</b>. Вище — більше знаходить, але й більше хибних. Якщо «дронів» забагато — зменште повзунок «Дрони».',
     '<b>Журнал</b> — виявлення з часом (CSV для Excel). <b>Статистика</b> — 3 доби з фото кожної цілі та кнопкою <b>Звіт</b>.'],
     leg: [['ПІХОТА', '#ff4b3e', 'червона рамка'], ['ТЕХНІКА', '#ffcf33', 'жовта рамка'], ['ДРОН', '#45f07a', 'зелена рамка'], ['РУХ', '#ff9a1f', 'рух, тип не визначено']] },
@@ -701,7 +842,9 @@ const HELP = {
     'Choose a source: <b>Video file</b>, <b>Screen</b> (controller window) or <b>Camera</b> (HDMI grabber). To try it — <b>Demo</b>.',
     'The AI boxes targets with type and <b>confidence %</b>. Dashed box — target hidden, likely position shown.',
     '<b>Infantry or a drone</b> present — the frame edge and counter glow red.',
-    'Under the video: <b>pause</b> (Space), <b>record</b> (R), <b>snapshot</b> (S), <b>stop</b> (Esc).',
+    'Under the video: <b>pause</b> (Space), <b>record</b> (R), <b>snapshot</b> (S), <b>area</b> — draw around just the drone video (without controller menus) and the AI analyses only it, <b>stop</b> (Esc).',
+    '<b>Sound alert</b> (right panel): when a target appears an alert sounds — different for infantry, vehicles and drones. No need to stare at the monitor. Choose what triggers it, the volume, and “Target holds 1–2 s” for fewer false alarms. It sounds even when the window is minimised or another tab is open.',
+    '<b>Keep using the laptop.</b> In the browser: “Screen” → <b>“Chrome tab”</b> → pick the tab with the video — analysis continues while you work in other tabs. In the Mac/Windows app: <b>“App window”</b> — the AI watches the chosen window even when it is behind others (just do not minimise it).',
     'On the right: which targets to show, <b>Small infantry</b> for high altitude and two <b>sensitivities</b>: infantry/vehicles and <b>drones</b>. Higher finds more, with more false alarms. Too many "drones"? Lower the Drones slider.',
     '<b>Log</b> — detections with time (CSV for Excel). <b>Statistics</b> — 3 days with a photo of every target and a <b>Report</b> button.'],
     leg: [['INFANTRY', '#ff4b3e', 'red box'], ['VEHICLE', '#ffcf33', 'yellow box'], ['DRONE', '#45f07a', 'green box'], ['MOTION', '#ff9a1f', 'motion, type unknown']] },
@@ -722,26 +865,92 @@ try { if (!localStorage.getItem('oko.helpSeen')) setTimeout(() => { if (!running
 // ------------------------------------------------------------ НАСТІЛЬНА ВЕРСІЯ: зони аналізу
 const DT = { list: [], streams: new Map(), active: null, busy: false };
 const DTX = {
-  uk: { aim: 'Виділити зону', aimS: 'обвести ділянку відео на екрані', add: '＋ Зона', name: n => `Екран ${n}`, perm: 'Дозвольте ОКО-ШІ «Запис екрана» в Системних параметрах і перезапустіть програму', permBtn: 'Відкрити налаштування', hint: 'Натисніть «Виділити зону» (або «＋ Виділити зону» у смужці в правому нижньому кутку) й обведіть мишею ділянку з відео дрона. Зона горить зеленим, а коли ШІ бачить піхоту чи дрон — червоним. Зон може бути до 10.' },
-  en: { aim: 'Select zone', aimS: 'draw around the video on screen', add: '＋ Zone', name: n => `Screen ${n}`, perm: 'Allow OKO-AI "Screen Recording" in System Settings and restart the app', permBtn: 'Open settings', hint: 'Press "Select zone" (or "＋ Select zone" in the strip at the bottom-right) and draw around the drone video. The zone glows green, and red when the AI sees infantry or a drone. Up to 10 zones.' },
+  uk: { aim: 'Виділити зону', aimS: 'обвести ділянку відео на екрані', add: '＋ Зона', name: n => `Екран ${n}`, perm: 'Дозвольте ОКО-ШІ «Запис екрана» в Системних параметрах і перезапустіть програму', permBtn: 'Відкрити налаштування', hint: 'Натисніть «Виділити зону» (або «＋ Виділити зону» у смужці в правому нижньому кутку) й обведіть мишею ділянку з відео дрона. Зона горить зеленим, а коли ШІ бачить піхоту чи дрон — червоним. Зон може бути до 10. Хочете паралельно працювати на ноутбуці? Оберіть «Вікно програми» — ШІ дивитиметься саме це вікно, навіть коли воно під іншими.' },
+  en: { aim: 'Select zone', aimS: 'draw around the video on screen', add: '＋ Zone', name: n => `Screen ${n}`, perm: 'Allow OKO-AI "Screen Recording" in System Settings and restart the app', permBtn: 'Open settings', hint: 'Press "Select zone" (or "＋ Select zone" in the strip at the bottom-right) and draw around the drone video. The zone glows green, and red when the AI sees infantry or a drone. Up to 10 zones. Want to keep using the laptop? Choose “App window” — the AI watches that window even when it is behind others.' },
 };
 const dx = k => (DTX[S.lang] || DTX.uk)[k];
+// ---- прив'язка до вікна програми чи вкладки: аналіз іде, навіть коли вікно перекрите іншими
+const WPX = {
+  uk: { btn: 'Вікно програми', btnS: 'пульт, браузер, плеєр — можна працювати в інших', add: '＋ Вікно', title: 'Оберіть вікно для аналізу',
+    note: 'ШІ дивитиметься саме це вікно — навіть коли воно під іншими вікнами, тож ноутбуком можна паралельно користуватися. <b>Не згортайте</b> це вікно в Dock / панель задач (згорнуте вікно система не показує). <b>Вкладка браузера:</b> перетягніть її в окреме вікно браузера і оберіть його тут — у вікні має бути відкрита саме ця вкладка.',
+    none: 'Вікон не знайдено. Відкрийте пульт, браузер чи плеєр з відео й натисніть «Оновити».', refresh: 'Оновити список', cancel: 'Скасувати',
+    t2: 'Ділянка у вікні', n2: 'Обведіть мишею ділянку з відео (без меню й кнопок) — так точніше. Або натисніть «Усе вікно».', whole: 'Усе вікно', ok: 'Готово — аналізувати ділянку', back: '← Інше вікно',
+    lost: n => `${n}: вікно закрите — зону прибрано`, name: n => `Вікно ${n}` },
+  en: { btn: 'App window', btnS: 'controller, browser, player — keep working in others', add: '＋ Window', title: 'Choose a window to analyse',
+    note: 'The AI will watch this window even when it is behind other windows, so you can keep using the laptop. <b>Do not minimise</b> it to the Dock / taskbar (the system does not show minimised windows). <b>Browser tab:</b> drag it into its own browser window and pick that window here — that tab must stay open in it.',
+    none: 'No windows found. Open the controller, browser or player with the video and press “Refresh”.', refresh: 'Refresh list', cancel: 'Cancel',
+    t2: 'Area inside the window', n2: 'Draw around the video area (without menus and buttons) — more accurate. Or press “Whole window”.', whole: 'Whole window', ok: 'Done — analyse the area', back: '← Other window',
+    lost: n => `${n}: window closed — zone removed`, name: n => `Window ${n}` },
+};
+const wpx = k => (WPX[S.lang] || WPX.uk)[k];
+const zoneName = x => (x.kind === 'win' ? wpx('name')(x.n) : dx('name')(x.n));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let wpStream = null;
+function wpClose() { if (wpStream) { wpStream.getTracks().forEach(x => x.stop()); wpStream = null; } const m = $('wpick'); if (m) m.hidden = true; }
+async function pickWindow() {
+  let m = $('wpick');
+  if (!m) {
+    m = document.createElement('div'); m.className = 'viewer help'; m.id = 'wpick';
+    m.innerHTML = '<div class="hp-box pm-box wp-box"><div class="hp-head"><b id="wpT"></b><button class="rb sm" id="wpX"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="wpBody"></div><div class="pm-btns" id="wpBtns"></div></div>';
+    document.body.appendChild(m);
+    $('wpX').onclick = wpClose; m.onclick = e => { if (e.target === m) wpClose(); };
+  }
+  if (window.okoDesktop.platform === 'darwin') { const a = await okoDesktop.screenAccess(); if (a !== 'granted') { screenHelp(); return; } }
+  m.hidden = false; $('wpT').textContent = wpx('title');
+  $('wpBody').innerHTML = `<p class="wp-note">${wpx('note')}</p><div class="wp-grid" id="wpGrid"><div class="spin"></div></div>`;
+  $('wpBtns').innerHTML = '';
+  [[wpx('refresh'), () => pickWindow()], [wpx('cancel'), wpClose]].forEach(([l, f]) => { const b = document.createElement('button'); b.className = 'pm-btn'; b.textContent = l; b.onclick = f; $('wpBtns').appendChild(b); });
+  let list = []; try { list = await okoDesktop.windowSources(); } catch (e) { console.warn(e); }
+  $('wpGrid').innerHTML = list.length ? list.map((w, i) => `<button class="wp-it" data-i="${i}"><img class="th" src="${w.thumb}" alt=""><span>${w.icon ? `<img src="${w.icon}" alt="">` : ''}${esc(w.name)}</span></button>`).join('') : `<p class="wp-note">${wpx('none')}</p>`;
+  $('wpGrid').querySelectorAll('.wp-it').forEach(b => b.onclick = () => pickArea(list[+b.dataset.i]));
+}
+async function pickArea(w) {
+  $('wpT').textContent = wpx('t2');
+  $('wpBody').innerHTML = `<p class="wp-note">${wpx('n2')}</p><div class="wp-prev" id="wpPrev"><video id="wpV" muted playsinline></video><div class="crop-box" hidden></div></div>`;
+  let sel = null;
+  const done = c => { wpClose(); okoDesktop.addWindowTarget({ sourceId: w.id, name: w.name, crop: c }); };
+  $('wpBtns').innerHTML = '';
+  [[wpx('back'), () => { wpClose(); pickWindow(); }], [wpx('whole'), () => done(null)], [wpx('ok'), () => done(sel), true]].forEach(([l, f, pri]) => { const b = document.createElement('button'); b.className = 'pm-btn' + (pri ? ' pri' : ''); b.textContent = l; b.onclick = f; if (pri) b.id = 'wpOk', b.disabled = true; $('wpBtns').appendChild(b); });
+  try {
+    wpStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: w.id, maxWidth: 1920, maxHeight: 1200, maxFrameRate: 15 } } });
+    const v = $('wpV'); v.srcObject = wpStream; await v.play();
+  } catch (e) { console.warn(e); done(null); return; }
+  const P = $('wpPrev'), box = P.querySelector('.crop-box'), v = $('wpV'); let p0 = null;
+  const disp = () => { const r = v.getBoundingClientRect(), k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), ww = v.videoWidth * k, hh = v.videoHeight * k; return { l: r.left + (r.width - ww) / 2, t: r.top + (r.height - hh) / 2, w: ww, h: hh }; };
+  P.onpointerdown = e => { p0 = [e.clientX, e.clientY]; P.setPointerCapture(e.pointerId); box.hidden = false; P.onpointermove(e); };
+  P.onpointermove = e => { if (!p0) return; const r = P.getBoundingClientRect(); box.style.left = (Math.min(p0[0], e.clientX) - r.left) + 'px'; box.style.top = (Math.min(p0[1], e.clientY) - r.top) + 'px'; box.style.width = Math.abs(e.clientX - p0[0]) + 'px'; box.style.height = Math.abs(e.clientY - p0[1]) + 'px'; };
+  P.onpointerup = e => {
+    if (!p0) return; const d = disp(), cl = q => Math.max(0, Math.min(1, q));
+    const x1 = cl((Math.min(p0[0], e.clientX) - d.l) / d.w), y1 = cl((Math.min(p0[1], e.clientY) - d.t) / d.h), x2 = cl((Math.max(p0[0], e.clientX) - d.l) / d.w), y2 = cl((Math.max(p0[1], e.clientY) - d.t) / d.h);
+    p0 = null; sel = x2 - x1 > 0.05 && y2 - y1 > 0.05 ? { x: x1, y: y1, w: x2 - x1, h: y2 - y1 } : null;
+    if (!sel) box.hidden = true; $('wpOk').disabled = !sel;
+  };
+}
 function dtLang() {
   if (!window.okoDesktop) return;
   const b = $('btnScreen'); if (b) { b.querySelector('b').textContent = dx('aim'); b.querySelector('small').textContent = dx('aimS'); }
   if ($('tbAdd')) $('tbAdd').textContent = dx('add');
+  if ($('tbWin')) $('tbWin').textContent = wpx('add');
+  const bw = $('btnWin'); if (bw) { bw.querySelector('b').textContent = wpx('btn'); bw.querySelector('small').textContent = wpx('btnS'); }
   renderTbar();
 }
 function renderTbar() {
   const bar = $('tbar'); if (!bar) return;
   bar.querySelector('.tb-list').innerHTML = DT.list.map(x => {
     const n = x.tracks.filter(k => confirmed(k) && k.miss === 0 && (k.cls === 'INF' || k.cls === 'AIR')).length;
-    return `<button class="tb${x.id === DT.active ? ' on' : ''}${n ? ' hot' : ''}" data-id="${x.id}">${dx('name')(x.n)}${n ? ` · ${n}` : ''}</button>`;
+    return `<button class="tb${x.id === DT.active ? ' on' : ''}${n ? ' hot' : ''}" data-id="${x.id}" title="${esc(x.name || '')}">${zoneName(x)}${n ? ` · ${n}` : ''}</button>`;
   }).join('');
 }
+const keyOf = t => (t.kind === 'win' ? 'w:' + t.sourceId : String(t.displayId));
 async function displayStream(t) {
-  const key = String(t.displayId);
+  const key = keyOf(t);
   if (DT.streams.has(key)) return DT.streams.get(key);
+  if (t.kind === 'win') {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: t.sourceId, maxWidth: 3840, maxHeight: 2400, maxFrameRate: 30 } } });
+    st.getVideoTracks()[0].addEventListener('ended', () => { DT.streams.delete(key); toast(wpx('lost')(zoneName(t))); okoDesktop.removeTarget(t.id); });
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = st; await v.play();
+    const rec = { video: v, stream: st }; DT.streams.set(key, rec); return rec;
+  }
   const srcs = await okoDesktop.sources();
   const src = srcs.find(x => x.displayId === key) || (srcs.length === 1 ? srcs[0] : srcs[DT.streams.size % Math.max(1, srcs.length)]);
   if (!src) throw new Error('no screen source');
@@ -755,8 +964,8 @@ async function onTargets(list) {
   DT.list = list.map(t => Object.assign(old.get(t.id) || { tracks: [], prevGray: null, fresh: new Set() }, t));
   if (!DT.list.find(x => x.id === DT.active)) DT.active = DT.list.length ? DT.list[DT.list.length - 1].id : null;
   // прибрати потоки моніторів, де вже немає зон
-  for (const [k, v] of DT.streams) if (!DT.list.some(x => String(x.displayId) === k)) { v.stream.getTracks().forEach(z => z.stop()); DT.streams.delete(k); }
-  if (DT.list.length && srcKind !== 'targets') {
+  for (const [k, v] of DT.streams) if (!DT.list.some(x => keyOf(x) === k)) { v.stream.getTracks().forEach(z => z.stop()); DT.streams.delete(k); }
+  if (DT.list.length && (srcKind !== 'targets' || !running)) {
     if (running) stopSource(true);
     if (window.okoDesktop.platform === 'darwin') { const a = await okoDesktop.screenAccess(); if (a === 'denied' || a === 'restricted') screenHelp(); }
     show('loading', true);
@@ -777,7 +986,9 @@ function permBanner(on) {
   $('permOpen').onclick = () => okoDesktop.openScreenSettings();
 }
 function cropOf(x, rec) {
-  const v = rec.video, k = v.videoWidth / x.display.width;
+  const v = rec.video;
+  if (x.kind === 'win') { const c = x.crop || { x: 0, y: 0, w: 1, h: 1 }; return [c.x * v.videoWidth, c.y * v.videoHeight, Math.max(2, c.w * v.videoWidth), Math.max(2, c.h * v.videoHeight)]; }
+  const k = v.videoWidth / x.display.width;
   const sx = Math.max(0, (x.rect.x - x.display.x) * k), sy = Math.max(0, (x.rect.y - x.display.y) * k);
   const sw = Math.min(v.videoWidth - sx, x.rect.width * k), sh = Math.min(v.videoHeight - sy, x.rect.height * k);
   return [sx, sy, Math.max(2, sw), Math.max(2, sh)];
@@ -785,10 +996,10 @@ function cropOf(x, rec) {
 async function analyseTargets() {
   let i = 0, blackChecked = false;
   while (running && srcKind === 'targets') {
-    if (paused || !DT.list.length) { await new Promise(r => setTimeout(r, 120)); continue; }
+    if (paused || !DT.list.length) { await nap(120); continue; }
     const x = DT.list[i++ % DT.list.length];
-    let rec; try { rec = await displayStream(x); } catch (e) { console.warn(e); if (okoDesktop.platform === 'darwin') screenHelp(); else permBanner(true); await new Promise(r => setTimeout(r, 1500)); continue; }
-    if (rec.video.readyState < 2) { await new Promise(r => setTimeout(r, 60)); continue; }
+    let rec; try { rec = await displayStream(x); } catch (e) { console.warn(e); if (x.kind === 'win' && okoDesktop.platform !== 'darwin') { toast(wpx('lost')(zoneName(x))); okoDesktop.removeTarget(x.id); } else if (okoDesktop.platform === 'darwin') screenHelp(); else permBanner(true); await nap(1500); continue; }
+    if (rec.video.readyState < 2) { await nap(60); continue; }
     const t0 = performance.now();
     const [sx, sy, sw, sh] = cropOf(x, rec);
     const sc = Math.min(1, 1280 / sw), W = Math.round(sw * sc), H = Math.round(sh * sc);
@@ -799,10 +1010,10 @@ async function analyseTargets() {
     }
     x.W = W; x.H = H;
     const thr = Math.max(0.08, (60 - S.sens) / 100);
-    let dets; try { dets = await detect(grab, W, H, thr, S.small); } catch (e) { console.error(e); await new Promise(r => setTimeout(r, 300)); continue; }
+    let dets; try { dets = await detect(grab, W, H, thr, S.small); } catch (e) { console.error(e); await nap(300); continue; }
     if (!running || srcKind !== 'targets' || !DT.list.includes(x)) continue;
     // курсор миші над відео — не ціль
-    try {
+    if (x.kind === 'win') x.cur = null; else try {
       const c = await okoDesktop.cursor(), kx = W / x.rect.width, cx = (c.x - x.rect.x) * kx, cy = (c.y - x.rect.y) * kx;
       if (cx > -20 && cy > -20 && cx < W + 20 && cy < H + 20) dets = dets.filter(d => !(cx > d.box[0] - 25 && cx < d.box[2] + 25 && cy > d.box[1] - 25 && cy < d.box[3] + 25 && (d.box[2] - d.box[0]) * (d.box[3] - d.box[1]) < 0.02 * W * H));
       x.cur = [cx, cy];
@@ -816,20 +1027,21 @@ async function analyseTargets() {
     aFps = aFps ? 0.85 * aFps + 0.15 / Math.max(dt, 0.001) : 1 / Math.max(dt, 0.001);
     trackStep(dets, Math.max(4, Math.round(aFps / DT.list.length * 1.5)));
     x.tracks = tracks; x.prevGray = prevGray;
-    srcLabel = dx('name')(x.n);
+    srcLabel = zoneName(x);
     const fresh = { inf: 0, air: 0 };
     for (const k of x.tracks) if (confirmed(k) && !k.logged && k.miss === 0) { k.logged = true; if (S.show[k.cls] && k.cls !== 'MOV') { addLog(k); if (k.cls === 'INF') fresh.inf++; if (k.cls === 'AIR') fresh.air++; } }
     const live = c => x.tracks.filter(k => confirmed(k) && k.miss === 0 && k.cls === c && S.show[c]).length;
     okoDesktop.status(x.id, { inf: live('INF'), veh: live('VEH'), air: live('AIR'), fresh });
+    alarmStep(x.tracks, zoneName(x));
     tracks = [];
     updCounts(); renderTbar();
     $('ctlInfo').textContent = `${aFps.toFixed(1)} ${t('fps')} · ${DT.list.length}×${recorder && recorder.state === 'recording' ? ' · ● REC' : ''}`;
-    await new Promise(r => setTimeout(r, 0));
+    await nap(0);
   }
 }
 function renderTargets() {
   const x = DT.list.find(z => z.id === DT.active); if (!x) return;
-  const rec = DT.streams.get(String(x.displayId)); if (!rec || rec.video.readyState < 2) return;
+  const rec = DT.streams.get(keyOf(x)); if (!rec || rec.video.readyState < 2) return;
   const [sx, sy, sw, sh] = cropOf(x, rec);
   const sc = Math.min(1, 1280 / sw), W = Math.round(sw * sc), H = Math.round(sh * sc);
   if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
@@ -846,13 +1058,20 @@ if (window.okoDesktop) {
   }
   // плашки зон над відео
   const bar = document.createElement('div'); bar.id = 'tbar'; bar.className = 'tbar'; bar.hidden = true;
-  bar.innerHTML = '<div class="tb-list"></div><button class="tb add" id="tbAdd"></button>';
+  bar.innerHTML = '<div class="tb-list"></div><button class="tb add" id="tbAdd"></button><button class="tb add" id="tbWin"></button>';
   $('stage').appendChild(bar);
   bar.addEventListener('click', e => {
     const tb = e.target.closest('.tb'); if (!tb) return;
     if (tb.id === 'tbAdd') { okoDesktop.addAim(); return; }
+    if (tb.id === 'tbWin') { pickWindow(); return; }
     DT.active = tb.dataset.id; renderTbar();
   });
+  // кнопка «Вікно програми» на стартовому екрані
+  const bw = document.createElement('button'); bw.className = 'src'; bw.id = 'btnWin';
+  bw.innerHTML = '<svg viewBox="0 0 24 24" style="stroke:#7fd3ff;filter:drop-shadow(0 0 6px rgba(127,211,255,.45))"><rect x="3" y="4" width="18" height="15" rx="2"/><path d="M3 8h18"/><circle cx="6" cy="6" r=".6"/><path d="M9 13.5l2 2 4-4"/></svg><b></b><small></small>';
+  bw.onclick = () => pickWindow();
+  if (b) b.after(bw);
+  okoDesktop.onPickWindow(() => pickWindow());
   const hint = document.createElement('div'); hint.className = 'start-s dt-hint'; hint.id = 'dtHint'; document.querySelector('.start').appendChild(hint);
   const _dtl = dtLang; dtLang = function () { _dtl(); $('dtHint').textContent = dx('hint'); };
   okoDesktop.onTargets(onTargets);

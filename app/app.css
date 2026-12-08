@@ -271,3 +271,32 @@ input[type=range]{flex:1;accent-color:var(--olive);height:28px}
 .pm-cam{display:flex;align-items:center;gap:10px;text-align:left;padding:12px 14px;border-radius:16px;border:1px solid var(--line2);background:#0f1511;color:var(--tx);font-size:14px;box-shadow:var(--sh)}
 .pm-cam.cur{border-color:var(--olive2);background:#18231a}
 .pm-cam svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--olive);stroke-width:1.8}
+
+/* звуковий сигнал */
+.card.snd .card-h{display:flex;justify-content:space-between;align-items:center}
+.mini.q{width:26px;height:26px;padding:0;border-radius:50%;font-weight:800;color:var(--blue)}
+.snd-help{font-size:12.5px;line-height:1.5;color:#c7d1c2;background:#0f1511;border:1px solid var(--line);border-radius:12px;padding:9px 11px;margin:4px 0 8px}
+.snd-cls{margin:6px 0 4px}
+.card.snd.off .snd-cls,.card.snd.off #sndMore{opacity:.45}
+.mini.q.on{border-color:var(--olive2);color:#c3df85}
+.card.snd .card-a{display:flex;gap:6px}
+.snd-test{width:100%;margin-top:8px;flex:none}
+/* ділянка */
+.crop-layer{position:absolute;inset:0;z-index:6;cursor:crosshair;background:rgba(0,0,0,.35);touch-action:none}
+.crop-hint{position:absolute;top:14px;left:50%;transform:translateX(-50%);max-width:90%;text-align:center;padding:9px 16px;border-radius:999px;font-weight:800;font-size:13.5px;color:#10160f;background:linear-gradient(180deg,#c3df85,#7f9c4b);box-shadow:var(--sh);pointer-events:none}
+.crop-box{position:absolute;border:2px dashed #45f07a;background:rgba(69,240,122,.12);border-radius:6px;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,.35)}
+/* вибір вікна (настільна версія) */
+.wp-box{width:min(980px,calc(100vw - 32px))}
+.wp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;max-height:56vh;overflow:auto;padding:2px}
+.wp-it{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:14px;background:#0f1511;border:1px solid var(--line2);color:var(--tx);text-align:left;cursor:pointer}
+.wp-it:hover{border-color:#45f07a}
+.wp-it img.th{width:100%;aspect-ratio:16/10;object-fit:contain;background:#000;border-radius:8px}
+.wp-it span{display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:700;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.wp-it span img{width:16px;height:16px}
+.wp-prev{position:relative;background:#000;border-radius:12px;overflow:hidden;cursor:crosshair;touch-action:none;user-select:none}
+.wp-prev video{display:block;width:100%;max-height:56vh;object-fit:contain}
+.wp-prev .crop-box{box-shadow:none}
+.wp-note{font-size:13px;color:#c7d1c2;margin:8px 0;line-height:1.45}
+body.desktop .src-grid{grid-template-columns:repeat(4,minmax(140px,190px))}
+@media (max-width:900px){body.desktop .src-grid{grid-template-columns:repeat(2,1fr)}}
+.panel{overflow:auto}

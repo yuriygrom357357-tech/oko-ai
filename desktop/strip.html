@@ -9,6 +9,8 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-selec
 .add{padding:0 12px 0 10px;background:linear-gradient(180deg,#c3df85,#7f9c4b);color:#10160f;border-color:#5f7a3a}
 .add svg{width:18px;height:18px;fill:none;stroke:#10160f;stroke-width:2.2;stroke-dasharray:3 2.5}
 .add:disabled{opacity:.45;cursor:default}
+.add.win{background:linear-gradient(180deg,#25332a,#141c16);color:#cfe7ff;border-color:#3d5440}
+.add.win svg{stroke:#7fd3ff;stroke-dasharray:none}
 .app{padding:0 10px 0 8px;background:linear-gradient(180deg,#25332a,#141c16)}
 .app i{width:20px;height:13px;border:2.5px solid #9dbb63;border-radius:50%;position:relative;box-sizing:border-box}
 .app i::after{content:"";position:absolute;inset:2px 4px;border-radius:50%;background:#ff4b3e}
@@ -23,22 +25,25 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-selec
 <div class="s" id="s">
   <div class="grip"><i></i><i></i><i></i></div>
   <button class="add" id="add"><svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/></svg><span id="addT">Виділити зону</span></button>
+  <button class="add win" id="win" title=""><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 8.5h17"/></svg><span id="winT">Вікно</span></button>
   <div class="zs" id="zs"></div>
   <button class="app" id="app"><i></i><span id="appT">ОКО-ШІ</span></button>
 </div>
 <script>
 const D=window.okoDesktop, q=new URLSearchParams(location.search), $=i=>document.getElementById(i);
 let lang=q.get('lang')||'uk', zones=[], max=10;
-const tx=()=>{ $('addT').textContent=lang==='en'?'Select zone':'Виділити зону'; $('appT').textContent=lang==='en'?'OKO-AI':'ОКО-ШІ'; render(); };
+const tx=()=>{ $('addT').textContent=lang==='en'?'Select zone':'Виділити зону'; $('winT').textContent=lang==='en'?'Window':'Вікно'; $('win').title=lang==='en'?'Watch an app window (works even when covered by other windows)':'Аналізувати вікно програми (працює, навіть коли воно під іншими вікнами)'; $('appT').textContent=lang==='en'?'OKO-AI':'ОКО-ШІ'; render(); };
 function render(){
-  const nm=lang==='en'?'Screen ':'Екран ';
-  $('zs').innerHTML=zones.map(z=>`<div class="z${z.alert?' alert':''}" data-id="${z.id}" title="${lang==='en'?'Open in OKO-AI':'Відкрити в ОКО-ШІ'}">${nm}${z.n}${z.alert?`<span class="k">${z.inf?(lang==='en'?'INF ':'ПІХ ')+z.inf:''}${z.inf&&z.air?' · ':''}${z.air?(lang==='en'?'DRN ':'ДРОН ')+z.air:''}</span>`:''}<button data-x="${z.id}" title="${lang==='en'?'Remove':'Прибрати'}">×</button></div>`).join('');
-  $('add').disabled=zones.length>=max;
+  const nm=z=>z.kind==='win'?(lang==='en'?'Window ':'Вікно '):(lang==='en'?'Screen ':'Екран ');
+  const es=v=>String(v||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  $('zs').innerHTML=zones.map(z=>`<div class="z${z.alert?' alert':''}" data-id="${z.id}" title="${es(z.name?z.name+' — ':'')}${lang==='en'?'Open in OKO-AI':'Відкрити в ОКО-ШІ'}">${nm(z)}${z.n}${z.alert?`<span class="k">${z.inf?(lang==='en'?'INF ':'ПІХ ')+z.inf:''}${z.inf&&z.air?' · ':''}${z.air?(lang==='en'?'DRN ':'ДРОН ')+z.air:''}</span>`:''}<button data-x="${z.id}" title="${lang==='en'?'Remove':'Прибрати'}">×</button></div>`).join('');
+  $('add').disabled=zones.length>=max; $('win').disabled=zones.length>=max;
   requestAnimationFrame(()=>D.stripSize($('s').getBoundingClientRect().width+10));
 }
 D.onZones((z,m)=>{zones=z;max=m||10;render();});
 D.onLang(l=>{lang=l;tx();});
 $('add').onclick=()=>D.selectZone();
+$('win').onclick=()=>D.stripWindow();
 $('app').onclick=()=>D.openMain();
 $('zs').onclick=e=>{const x=e.target.closest('[data-x]'); if(x){e.stopPropagation();D.stripRemove(x.dataset.x);return;} const z=e.target.closest('.z'); if(z)D.stripFocus(z.dataset.id);};
 tx();
