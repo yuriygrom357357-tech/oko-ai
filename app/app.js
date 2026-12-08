@@ -598,14 +598,14 @@ const nap = (() => {
 // ------------------------------------------------------------ ЗВУКОВИЙ СИГНАЛ про ціль
 // Для екіпажів, що чатують ціль: не треба весь час дивитися в монітор — програма подасть звук.
 // Звучить і тоді, коли вікно згорнуте або відкрита інша вкладка.
-const SND_DEF = { on: true, INF: true, VEH: true, AIR: true, vol: 80, hold: 1, rep: true };
+const SND_DEF = { on: true, INF: true, VEH: true, AIR: true, MOV: false, vol: 80, hold: 1, rep: true };
 S.snd = Object.assign({}, SND_DEF, S.snd || {});
 const SNDX = {
   uk: { h: 'Звуковий сигнал', on: 'Сигнал, коли з’являється ціль', vol: 'Гучність', hold: 'Ціль тримається', rep: 'Нагадувати кожні 10 с, поки ціль у кадрі', test: 'Перевірити звук', more: 'Гучність, затримка, повтор', sec: 'с',
-    help: 'Для чергування: не треба весь час дивитися в монітор. Коли ШІ бачить нову ціль — лунає сигнал, у кожного типу свій: <b style="color:#ff6a5e">піхота</b> — два різкі високі, <b style="color:#ffd955">техніка</b> — два низькі, <b style="color:#5cf58d">дрон</b> — сигнал, що наростає.<br>Кнопками нижче оберіть, на що подавати сигнал. ▶ — прослухати звуки. ⚙ — гучність, затримка й повтор. «Ціль тримається» — сигнал лише якщо ціль видно стільки секунд: менше хибних тривог від птахів і шуму (рекомендовано 1–2 с).<br>Звук працює й тоді, коли вікно згорнуте чи відкрито іншу вкладку. Перевірте, що звук на ноутбуці не вимкнено, і натисніть ▶.',
+    help: 'Для чергування: не треба весь час дивитися в монітор. Коли ШІ бачить нову ціль — лунає сигнал, у кожного типу свій: <b style="color:#ff6a5e">піхота</b> — два різкі високі, <b style="color:#ffd955">техніка</b> — два низькі, <b style="color:#5cf58d">дрон</b> — сигнал, що наростає, <b style="color:#ff9a1f">рух</b> — тихе коротке «тік-ток».<br>Кнопками нижче оберіть, на що подавати сигнал. <b>РУХ</b> (за замовчуванням вимкнено) — сигнал на будь-який рух у кадрі, навіть коли ШІ не впізнав, що це. Корисно для нерухомої камери («ждун»): замаскована ціль може не розпізнатися, а рух видно. Але вітер, тіні й птахи теж дають рух — тому для руху сигнал звучить, лише якщо рух триває щонайменше 1 с. ▶ — прослухати звуки. ⚙ — гучність, затримка й повтор. «Ціль тримається» — сигнал лише якщо ціль видно стільки секунд: менше хибних тривог від птахів і шуму (рекомендовано 1–2 с).<br>Звук працює й тоді, коли вікно згорнуте чи відкрито іншу вкладку. Перевірте, що звук на ноутбуці не вимкнено, і натисніть ▶.',
     unlock: 'Натисніть будь-де, щоб увімкнути звук сигналу', title: n => `🔴 ${n} — ОКО-ШІ` },
   en: { h: 'Sound alert', on: 'Alert when a target appears', vol: 'Volume', hold: 'Target holds', rep: 'Remind every 10 s while target is in view', test: 'Test sound', more: 'Volume, delay, repeat', sec: 's',
-    help: 'For watch duty: no need to stare at the monitor. When the AI sees a new target, an alert sounds — each type has its own: <b style="color:#ff6a5e">infantry</b> — two sharp high beeps, <b style="color:#ffd955">vehicle</b> — two low beeps, <b style="color:#5cf58d">drone</b> — a rising tone.<br>Use the buttons below to choose what triggers it. ▶ — listen to the sounds. ⚙ — volume, delay and repeat. “Target holds” — alert only if the target stays visible that long: fewer false alarms from birds and noise (1–2 s recommended).<br>Works even when the window is minimised or another tab is open. Make sure the laptop is not muted and press ▶.',
+    help: 'For watch duty: no need to stare at the monitor. When the AI sees a new target, an alert sounds — each type has its own: <b style="color:#ff6a5e">infantry</b> — two sharp high beeps, <b style="color:#ffd955">vehicle</b> — two low beeps, <b style="color:#5cf58d">drone</b> — a rising tone, <b style="color:#ff9a1f">motion</b> — a quiet short “tick-tock”.<br>Use the buttons below to choose what triggers it. <b>MOTION</b> (off by default) — alert on any movement in the frame, even when the AI does not recognise what it is. Useful with a static camera (ambush watch): a camouflaged target may not be recognised, but its movement is visible. Wind, shadows and birds also move — so the motion alert sounds only if movement lasts at least 1 s. ▶ — listen to the sounds. ⚙ — volume, delay and repeat. “Target holds” — alert only if the target stays visible that long: fewer false alarms from birds and noise (1–2 s recommended).<br>Works even when the window is minimised or another tab is open. Make sure the laptop is not muted and press ▶.',
     unlock: 'Click anywhere to enable the alert sound', title: n => `🔴 ${n} — OKO-AI` },
 };
 const sx = k => (SNDX[S.lang] || SNDX.uk)[k];
@@ -621,7 +621,9 @@ const TONES = {
   INF: [[1250, 1250, 0, 0.13], [1650, 1650, 0.17, 0.13], [1250, 1250, 0.38, 0.13], [1650, 1650, 0.55, 0.13]],
   VEH: [[520, 520, 0, 0.2], [520, 520, 0.3, 0.2]],
   AIR: [[650, 1500, 0, 0.32], [650, 1500, 0.42, 0.32]],
+  MOV: [[900, 900, 0, 0.07], [700, 700, 0.16, 0.09]],
 };
+const TTYPE = { VEH: 'triangle', MOV: 'sine' }, TGAIN = { VEH: 1, MOV: 0.8 };
 function beep(cls, force) {
   if (!force && !S.snd.on) return false;
   const a = audio(); if (!a) return false;
@@ -630,28 +632,30 @@ function beep(cls, force) {
   const now = a.currentTime + 0.02;
   for (const [f1, f2, st, d] of TONES[cls] || TONES.INF) {
     const o = a.createOscillator(), g = a.createGain();
-    o.type = cls === 'VEH' ? 'triangle' : 'square';
+    o.type = TTYPE[cls] || 'square'; const gv = TGAIN[cls] || 0.55;
     o.frequency.setValueAtTime(f1, now + st); o.frequency.linearRampToValueAtTime(f2, now + st + d);
-    g.gain.setValueAtTime(0, now + st); g.gain.linearRampToValueAtTime(cls === 'VEH' ? 1 : 0.55, now + st + 0.012);
-    g.gain.setValueAtTime(cls === 'VEH' ? 1 : 0.55, now + st + d - 0.03); g.gain.linearRampToValueAtTime(0, now + st + d);
+    g.gain.setValueAtTime(0, now + st); g.gain.linearRampToValueAtTime(gv, now + st + 0.012);
+    g.gain.setValueAtTime(gv, now + st + d - 0.03); g.gain.linearRampToValueAtTime(0, now + st + d);
     o.connect(g); g.connect(g0); o.start(now + st); o.stop(now + st + d + 0.02);
   }
   return true;
 }
-const sndLast = { INF: 0, VEH: 0, AIR: 0 };
+const sndLast = { INF: 0, VEH: 0, AIR: 0, MOV: 0 };
+const SPRI = ['INF', 'AIR', 'VEH', 'MOV']; // що важливіше, звучить першим
 let titleBase = document.title, titleT = 0;
 // викликається після кожного кроку аналізу; list — треки (одного джерела чи зони), name — назва джерела
 function alarmStep(list, name) {
   if (!S.snd.on || !list) return;
-  const now = performance.now(), hold = (S.snd.hold || 0) * 1000, alive = { INF: 0, VEH: 0, AIR: 0 };
+  const now = performance.now(), hold = (S.snd.hold || 0) * 1000, alive = { INF: 0, VEH: 0, AIR: 0, MOV: 0 };
   let fire = null;
   for (const k of list) {
     if (!(k.cls in alive) || !S.snd[k.cls] || !S.show[k.cls] || k.miss !== 0 || !confirmed(k)) continue;
-    if (now - (k.t0 || now) < hold) continue;
+    if (now - (k.t0 || now) < (k.cls === 'MOV' ? Math.max(hold, 1000) : hold)) continue; // рух — щонайменше 1 с
     alive[k.cls]++;
-    if (!k.beeped) { k.beeped = now; if (!fire || ['INF', 'AIR', 'VEH'].indexOf(k.cls) < ['INF', 'AIR', 'VEH'].indexOf(fire)) fire = k.cls; }
+    if (!k.beeped) { k.beeped = now; if (!fire || SPRI.indexOf(k.cls) < SPRI.indexOf(fire)) fire = k.cls; }
   }
-  if (!fire && S.snd.rep) for (const c of ['INF', 'AIR', 'VEH']) if (alive[c] && now - sndLast[c] > 10000) { fire = c; break; }
+  if (fire === 'MOV' && (alive.INF || alive.AIR || alive.VEH)) fire = null; // ціль уже розпізнано — «рух» не дублюємо
+  if (!fire && S.snd.rep) for (const c of SPRI) if (alive[c] && now - sndLast[c] > 10000 && !(c === 'MOV' && (alive.INF || alive.AIR || alive.VEH))) { fire = c; break; }
   if (fire && now - sndLast[fire] > 2500) {
     sndLast[fire] = now; beep(fire);
     if (document.hidden) { document.title = sx('title')(`${t(LBL[fire])}${name ? ' · ' + name : ''}`); titleT = now; }
@@ -664,7 +668,7 @@ function sndUI() {
   $('sndRepT').textContent = sx('rep'); $('sndTest').title = sx('test'); $('sndMoreBtn').title = sx('more'); $('sndHelp').innerHTML = sx('help');
   $('sndOn').checked = !!S.snd.on; $('sndRep').checked = !!S.snd.rep; $('sndVol').value = S.snd.vol; $('sndVolV').textContent = S.snd.vol + '%';
   $('sndHold').value = S.snd.hold; $('sndHoldV').textContent = S.snd.hold + ' ' + sx('sec');
-  c.querySelectorAll('.sc').forEach(b => { b.classList.toggle('on', !!S.snd[b.dataset.cls]); b.textContent = t(b.dataset.cls === 'INF' ? 'inf' : b.dataset.cls === 'VEH' ? 'veh' : 'air'); });
+  c.querySelectorAll('.sc').forEach(b => { b.classList.toggle('on', !!S.snd[b.dataset.cls]); b.textContent = t(b.dataset.cls.toLowerCase()); });
   c.classList.toggle('off', !S.snd.on);
 }
 if ($('sndCard')) {
@@ -674,7 +678,7 @@ if ($('sndCard')) {
   $('sndVol').onchange = () => beep('VEH', true);
   $('sndHold').oninput = e => { S.snd.hold = +e.target.value; $('sndHoldV').textContent = S.snd.hold + ' ' + sx('sec'); save(); };
   $('sndCard').querySelectorAll('.sc').forEach(b => b.onclick = () => { const c = b.dataset.cls; S.snd[c] = !S.snd[c]; save(); sndUI(); if (S.snd[c]) beep(c, true); });
-  let ti = 0; $('sndTest').onclick = () => { const cs = ['INF', 'VEH', 'AIR']; const c = cs[ti++ % 3]; if (beep(c, true)) toast(`${sx('test')}: ${t(c === 'INF' ? 'inf' : c === 'VEH' ? 'veh' : 'air')}`); };
+  let ti = 0; $('sndTest').onclick = () => { const cs = ['INF', 'VEH', 'AIR', 'MOV']; const c = cs[ti++ % 4]; if (beep(c, true)) toast(`${sx('test')}: ${t(c.toLowerCase())}`); };
   $('sndHelpBtn').onclick = () => { const h = $('sndHelp'); h.hidden = !h.hidden; };
   $('sndMoreBtn').onclick = () => { const h = $('sndMore'); h.hidden = !h.hidden; $('sndMoreBtn').classList.toggle('on', !h.hidden); };
 }
@@ -782,7 +786,7 @@ function applyLang() {
   sndUI(); updCrop();
 }
 function applyToggles() {
-  document.querySelectorAll('.tg').forEach(b => b.classList.toggle('on', !!S.show[b.dataset.cls]));
+  document.querySelectorAll('.tg:not(.sc)').forEach(b => b.classList.toggle('on', !!S.show[b.dataset.cls]));
   $('swSmall').checked = !!S.small; $('sens').value = S.sens; $('sensVal').textContent = S.sens + '%';
   if (S.sensAir == null) S.sensAir = 15; $('sensAir').value = S.sensAir; $('sensAirVal').textContent = S.sensAir + '%';
 }
@@ -805,7 +809,7 @@ $('btnStop').onclick = () => stopSource();
 $('btnCsv').onclick = exportCsv;
 $('btnClear').onclick = () => { if (!logRows.length) { toast(t('tNothing')); return; } if (!confirmClear()) return; logRows = []; renderLogEmpty(); toast(t('tCleared')); };
 function confirmClear() { try { return window.confirm(t('confirmClear')); } catch (e) { return true; } }
-document.querySelectorAll('.tg').forEach(b => b.onclick = () => { S.show[b.dataset.cls] = !S.show[b.dataset.cls]; save(); applyToggles(); updCounts(); });
+document.querySelectorAll('.tg:not(.sc)').forEach(b => b.onclick = () => { S.show[b.dataset.cls] = !S.show[b.dataset.cls]; save(); applyToggles(); updCounts(); });
 $('swSmall').onchange = e => { S.small = e.target.checked; save(); if (S.small) toast(t('tSmallOn')); };
 $('sens').oninput = e => { S.sens = +e.target.value; $('sensVal').textContent = S.sens + '%'; save(); };
 $('sensAir').oninput = e => { S.sensAir = +e.target.value; $('sensAirVal').textContent = S.sensAir + '%'; save(); };
