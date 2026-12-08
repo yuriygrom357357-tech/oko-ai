@@ -299,4 +299,4 @@ input[type=range]{flex:1;accent-color:var(--olive);height:28px}
 .wp-note{font-size:13px;color:#c7d1c2;margin:8px 0;line-height:1.45}
 body.desktop .src-grid{grid-template-columns:repeat(4,minmax(140px,190px))}
 @media (max-width:900px){body.desktop .src-grid{grid-template-columns:repeat(2,1fr)}}
-.panel{overflow:auto}
+@media (min-width:901px){.panel{overflow:auto}}

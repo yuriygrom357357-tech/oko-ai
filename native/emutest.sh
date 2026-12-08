@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Самоперевірка ОКО-ШІ на емуляторі Android справжніми натисками (adb input tap).
+# Калібрувальний дотик — у заголовок (там немає кнопок), щоб випадково не запустити демо.
 # 1) ШІ на кадрі з піхотою  2) кнопки: Статистика, Закрити, перемикач ПІХОТА  3) відео-демо (інформативно:
 # емулятор без відеокарти часто не декодує відео — на справжніх телефонах воно працює).
 set -u
@@ -16,9 +17,9 @@ for i in $(seq 1 30); do sleep 3; ST=$(last OKO_STILL); [ -n "$ST" ] && break; d
 echo "::notice::ШІ на кадрі з піхотою: $ST"
 SZ=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SZ%x*}; H=${SZ#*x}
 adb shell input keyevent 82; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
-TC=""; for i in 1 2 3 4 5 6; do adb shell am start -n $PKG/.MainActivity >/dev/null 2>&1; sleep 1; adb shell input tap $((W/2)) $((H/2)); sleep 2; TC=$(last OKO_TOUCH); [ -n "$TC" ] && break; adb shell input keyevent 4; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1; sleep 2; done
+TC=""; for i in 1 2 3 4 5 6; do adb shell am start -n $PKG/.MainActivity >/dev/null 2>&1; sleep 1; adb shell input tap $((W*3/10)) $((H*6/100)); sleep 2; TC=$(last OKO_TOUCH); [ -n "$TC" ] && break; adb shell input keyevent 4; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1; sleep 2; done
 if [ -n "$TC" ]; then DPR=$(jq_ "$TC" "d['dpr']")
-  OX=$(python3 -c "print(int($W/2 - $(jq_ "$TC" "d['x']")*$DPR))"); OY=$(python3 -c "print(int($H/2 - $(jq_ "$TC" "d['y']")*$DPR))")
+  OX=$(python3 -c "print(int($W*3//10 - $(jq_ "$TC" "d['x']")*$DPR))"); OY=$(python3 -c "print(int($H*6//100 - $(jq_ "$TC" "d['y']")*$DPR))")
 else DEN=$(adb shell wm density | grep -o '[0-9]*' | tail -1); DPR=$(python3 -c "print(${DEN:-160}/160)"); OX=0; OY=$(python3 -c "print(int(24*$DPR))"); echo "::warning::Калібрування дотиком не вдалося, беру щільність екрана"; fi
 echo "::notice::Екран ${W}x${H}, dpr=$DPR, зсув WebView $OX,$OY"
 tap() { local E X Y i; for i in 1 2 3 4 5 6; do E=$(last OKO_EL); X=$(jq_ "$E" "d['el']['$1'][0]"); Y=$(jq_ "$E" "d['el']['$1'][1]"); [ -n "$X" ] && break; sleep 3; done
